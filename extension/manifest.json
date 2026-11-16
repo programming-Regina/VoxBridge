@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "CoveLoop for Windows (local prototype)",
+  "description": "Opt-in dictation and Read Aloud loop within ChatGPT. No servers or API keys.",
+  "version": "0.1.0",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

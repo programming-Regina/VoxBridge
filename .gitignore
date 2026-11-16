@@ -1,0 +1,10 @@
+# Keep machine-specific installation notes and local scratch files private
+START HERE.txt
+node_modules/
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+__pycache__/
+dist/
