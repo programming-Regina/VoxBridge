@@ -41,7 +41,7 @@ class SilenceDetector:
         self.calibration_samples = round(self.CALIBRATION_SECONDS * SAMPLE_RATE)
         self.silence_samples = round(silence_seconds * SAMPLE_RATE)
         self.speech_samples = round(self.MIN_SPEECH_SECONDS * SAMPLE_RATE)
-        self.ambient = []
+        self.calibration_blocks = []
         self.calibrated_samples = 0
         self.threshold = None
         self.voiced = 0
@@ -52,17 +52,31 @@ class SilenceDetector:
     def update(self, audio):
         count = len(audio)
         if not count or self.finished:
-            return None
+            return ()
         level = float(np.sqrt(np.dot(audio, audio) / count))
-        if self.threshold is None:
-            self.ambient.append(level)
-            self.calibrated_samples += count
-            if self.calibrated_samples >= self.calibration_samples:
-                # The median lets brief sounds during calibration pass without setting the floor.
-                self.threshold = max(self.MIN_THRESHOLD, float(np.median(self.ambient)) * 2.5)
-                return "calibrated"
-            return None
+        if self.threshold is not None:
+            event = self.detect(level, count)
+            return (event,) if event else ()
 
+        self.calibration_blocks.append((level, count))
+        self.calibrated_samples += count
+        if self.calibrated_samples < self.calibration_samples:
+            return ()
+
+        # Estimate the background from the quietest part of calibration so a
+        # short question near the start doesn't raise its own detection threshold.
+        levels = [level for level, _ in self.calibration_blocks]
+        ambient = float(np.percentile(levels, 20, method="lower"))
+        self.threshold = max(self.MIN_THRESHOLD, ambient * 2.5)
+        events = ["calibrated"]
+        for level, count in self.calibration_blocks:
+            event = self.detect(level, count)
+            if event:
+                events.append(event)
+        self.calibration_blocks.clear()
+        return tuple(events)
+
+    def detect(self, level, count):
         if level >= self.threshold:
             self.voiced += count
             if self.voiced >= self.speech_samples:
@@ -111,8 +125,7 @@ def main():
         audio[samples:samples + count] = indata[:count, 0]
         samples += count
         if detector is not None:
-            state = detector.update(indata[:count, 0])
-            if state:
+            for state in detector.update(indata[:count, 0]):
                 events.put(state)
 
     # Closing the browser port closes stdin, which also stops the microphone.

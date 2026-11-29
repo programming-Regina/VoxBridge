@@ -17,7 +17,7 @@ SilenceDetector = HOST["SilenceDetector"]
 
 def feed(detector, level, blocks):
     block = np.full(detector.BLOCK_SAMPLES, level, dtype=np.float32)
-    return [event for _ in range(blocks) if (event := detector.update(block))]
+    return [event for _ in range(blocks) for event in detector.update(block)]
 
 
 def frame(message):
@@ -34,6 +34,14 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(feed(detector, 0.15, 2), [])
         self.assertEqual(feed(detector, 0.020, 300), [])
         self.assertFalse(detector.heard_speech)
+
+    def test_short_question_during_calibration_can_finish_automatically(self):
+        detector = SilenceDetector(1)
+        self.assertEqual(feed(detector, 0.01, 10), [])
+        self.assertEqual(feed(detector, 0.08, 30), [])
+        self.assertEqual(feed(detector, 0.01, 10), ["calibrated", "speech"])
+        self.assertEqual(feed(detector, 0.01, 39), [])
+        self.assertEqual(feed(detector, 0.01, 1), ["silence"])
 
     def test_five_seconds_after_speech_and_brief_click(self):
         detector = SilenceDetector(5)
