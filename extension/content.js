@@ -1,7 +1,5 @@
 /* CoveLoop for Windows v0.1.0
- * Standalone Chrome extension; operates only within chatgpt.com on explicit Start.
- * No remote servers, API keys, or local audio files. Never installs or modifies Desktop Ethan.
- */
+ * Local Faster Whisper with ChatGPT Read Aloud. */
 (() => {
   "use strict";
   if (document.getElementById("coveloop-root")) return;
@@ -25,8 +23,6 @@
     'button{font:600 12px system-ui,sans-serif;cursor:pointer;border-radius:7px;padding:8px 10px;' +
     'background:#334259;color:white;border:1px solid #77839a}button.primary{background:#47745b;border-color:#9ad5ac}' +
     'button.danger{background:#673d45;border-color:#ce8791}button:disabled{opacity:.4;cursor:default}' +
-    'label{display:flex;align-items:center;gap:7px;margin:10px 0;color:#e0e7f1}' +
-    'select{border:1px solid #70809b;background:#222f43;color:#fff;border-radius:5px;padding:3px}' +
     '.logs{font:11px/1.5 ui-monospace,Consolas,monospace;color:#c4d6e7;max-height:140px;' +
     'overflow:auto;white-space:pre-wrap;border-top:1px solid #51617b;padding-top:8px;margin-top:10px}' +
     '.foot{font-size:11px;color:#acbcd0;margin:8px 0 0}' +
@@ -34,16 +30,12 @@
     '<button id="pill" class="pill" title="Toggle CoveLoop controls">🎙 CoveLoop · Off</button>' +
     '<section id="panel" class="panel" hidden>' +
     '<h3>🎙 CoveLoop for Windows</h3>' +
-    '<p>ChatGPT dictation → text reply → original Read Aloud (if available).</p>' +
+    '<p>Faster Whisper → ChatGPT → Read Aloud (if available).</p>' +
     '<div id="status" class="status">Idle. Nothing is recording.</div>' +
     '<div class="actions"><button id="start" class="primary">Start continuous</button>' +
     '<button id="once">One turn</button><button id="stop" class="danger">Stop</button></div>' +
     '<div class="actions"><button id="finish">Finish speaking</button>' +
     '<button id="read">Read last reply</button><button id="diagnose">Check controls</button></div>' +
-    '<label><input id="manual" type="checkbox">Manual speech ending (no silence detection)</label>' +
-    '<label>Microphone sensitivity <select id="sensitivity">' +
-    '<option value="0.009">Sensitive</option><option value="0.015" selected>Normal</option>' +
-    '<option value="0.025">Less sensitive</option></select></label>' +
     '<div id="logs" class="logs" role="log" aria-live="polite"></div>' +
     '<div class="foot">Runs only when you press Start. Does not store conversation content.</div>' +
     '</section>';
@@ -65,9 +57,8 @@
   let loopMode = false;
   let runId = 0;
   let manualFinish = null;
-  let recording = false;
+  let cancelCapture = null;
   let currentRoute = location.href;
-  let meter = null;
   const keepGoing = (token) => active && token === runId && location.href === currentRoute;
   const visible = (el) => Boolean(el && el.isConnected && el.getClientRects().length &&
     getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden");
@@ -88,33 +79,60 @@
     const el = composer();
     return (el?.value ?? el?.innerText ?? el?.textContent ?? "").trim();
   }
-  function dictationStart() {
-    return document.querySelector('button[aria-label="Start dictation"],button[aria-label="Dictate button"]') ||
-      findButton(document, /start dictation|dictat(e|ion) button|^dictation(\s|$)/i) ||
-      findButton(document, /microphone/i);
-  }
-  function dictationStop() {
-    return document.querySelector('button[aria-label="Submit dictation"],button[aria-label="Stop dictation"]') ||
-      findButton(document, /submit dictation|stop dictation|done dictating|finish dictation|transcribe and send/i);
-  }
   function sendButton() {
     return document.querySelector('button[data-testid="send-button"],button[aria-label="Send prompt"]') ||
       findButton(document, /send prompt|send dictated message|^send$/i);
   }
-  function allAssistantMessages() {
-    const nodes = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
-    if (nodes.length) return nodes;
-    return Array.from(document.querySelectorAll('main article[data-testid*="conversation"],main article'));
+  const assistantSelector = '[data-turn="assistant"],[data-message-author-role="assistant"]';
+  const turnSelector = '[data-turn],[data-testid^="conversation-turn-"],article';
+  const readAloudLabel = /read aloud|read-aloud|listen to|play audio|leer en voz alta/i;
+  const playbackLabel = /stop (reading|audio|read aloud|speaking)|pause (reading|audio|speech)|stop playback|detener lectura|pausar lectura/i;
+
+  function conversation() {
+    return document.querySelector('[aria-label="Conversation"],[aria-label="Conversación"]') ||
+      document.querySelector('main,[role="main"]') || document;
   }
+
+  function allAssistantMessages() {
+    const thread = conversation();
+    const messages = Array.from(thread.querySelectorAll(assistantSelector));
+    const turns = new Set(messages.map((message) => message.closest(turnSelector) || message));
+    // Some layouts expose the response toolbar but no assistant role attribute.
+    for (const button of buttons(thread)) {
+      if (!readAloudLabel.test(describe(button))) continue;
+      const turn = button.closest(turnSelector);
+      if (turn && !turn.matches('[data-turn="user"],[data-message-author-role="user"]')) turns.add(turn);
+      else if (!turn) turns.add(button);
+    }
+    return [...turns].sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1);
+  }
+
   const lastAssistant = () => allAssistantMessages().at(-1) || null;
+  const messageText = (message) => (message?.innerText || message?.textContent || "").trim() ||
+    (message?.matches("button,[role=button]") ? describe(message) : "");
+  function lastUserMarker() {
+    const thread = conversation();
+    const userSelector = '[data-turn="user"],[data-message-author-role="user"]';
+    const markers = thread.querySelectorAll(userSelector +
+      ',h1,h2,h3,h4,h5,h6,[role="heading"],button,[role="button"]');
+    return Array.from(markers).findLast((element) => {
+      if (element.matches(userSelector)) return true;
+      if (element.matches('button,[role="button"]')) {
+        const label = element.getAttribute("aria-label") || element.getAttribute("title") || element.textContent;
+        return /^(copy message|copiar mensaje|edit message|editar mensaje)$/i.test(label.trim());
+      }
+      return /^(you said|dijiste)\s*:?$/i.test(element.textContent.trim());
+    }) || null;
+  }
   function snapshot() {
-    const messages = allAssistantMessages();
-    return { count: messages.length, last: messages.at(-1) || null,
-      text: (messages.at(-1)?.innerText || messages.at(-1)?.textContent || "").trim() };
+    return {
+      messages: new Map(allAssistantMessages().map((message) => [message, messageText(message)])),
+      user: lastUserMarker()
+    };
   }
   function generating() {
     return !!(document.querySelector('button[data-testid="stop-button"],button[aria-label="Stop generating"]') ||
-      findButton(document, /stop generating|stop response/i));
+      findButton(document, /stop generating|stop response|detener generaci[oó]n|detener respuesta/i));
   }
   async function until(predicate, token, maxMs, gap = 200) {
     const expires = Date.now() + maxMs;
@@ -126,165 +144,89 @@
     return null;
   }
 
-  async function openVoiceMeter() {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }, video: false
-    });
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) {
-      stream.getTracks().forEach((track) => track.stop());
-      throw new Error("Web Audio API unavailable");
-    }
-    const context = new AudioContextClass();
-    try {
-      await context.resume();
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
-      const samples = new Float32Array(analyser.fftSize);
-      return {
-        level: () => {
-          analyser.getFloatTimeDomainData(samples);
-          let power = 0;
-          for (let i = 0; i < samples.length; i++) power += samples[i] * samples[i];
-          return Math.sqrt(power / samples.length);
-        },
-        close: async () => {
-          stream.getTracks().forEach((track) => track.stop());
-          source.disconnect();
-          await context.close().catch(() => {});
-        }
-      };
-    } catch (error) {
-      stream.getTracks().forEach((track) => track.stop());
-      await context.close().catch(() => {});
-      throw error;
-    }
-  }
-  async function closeMeter() {
-    if (!meter) return;
-    const m = meter;
-    meter = null;
-    await m.close();
-  }
-
-  async function waitForEndOfSpeech(token, useAutomatic) {
-    let settle = null;
-    let complete = false;
-    let started = Date.now();
-    let heardMs = 0;
-    let speechSeen = false;
-    let lastVoice = 0;
-    let noise = 0.003;
-    let calibrated = 0;
-    return new Promise((resolve) => {
-      const finish = (reason) => {
-        if (complete) return;
-        complete = true;
-        clearInterval(settle);
+  function recordLocally(token) {
+    return new Promise((resolve, reject) => {
+      const port = chrome.runtime.connect({ name: "arborloop-whisper" });
+      let phase = "starting";
+      let timeout;
+      const finish = (error, transcript) => {
+        if (phase === "done") return;
+        phase = "done";
+        clearTimeout(timeout);
+        cancelCapture = null;
         manualFinish = null;
-        resolve(reason);
+        ui("finish").disabled = true;
+        port.disconnect();
+        if (error) reject(new Error(error));
+        else resolve(transcript);
       };
-      manualFinish = () => finish("manual");
-      settle = setInterval(() => {
-        if (!keepGoing(token)) return finish("cancelled");
-        if (Date.now() - started > 150000) return finish("timeout");
-        if (!useAutomatic || !meter) return;
-        const elapsed = Date.now() - started;
-        const level = meter.level();
-        if (elapsed < 850) {
-          noise = Math.max(noise, level);
-          calibrated++;
-          return;
+      const setDeadline = (milliseconds, message) => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => finish(message), milliseconds);
+      };
+      cancelCapture = () => finish(null, "");
+      port.onDisconnect.addListener(() => {
+        finish(chrome.runtime.lastError?.message || "Local Whisper disconnected.");
+      });
+      port.onMessage.addListener((message) => {
+        if (!keepGoing(token)) return finish(null, "");
+        if (message.state === "error") return finish(message.error);
+        if (message.state === "transcribed" && phase === "transcribing") {
+          return finish(null, message.text);
         }
-        const threshold = Math.max(parseFloat(ui("sensitivity").value), noise * 2.5);
-        const voice = level >= threshold;
-        if (voice) {
-          heardMs += 80;
-          lastVoice = Date.now();
-          if (heardMs >= 240 && !speechSeen) {
-            speechSeen = true;
-            status("Speech detected. Listening until you finish.");
-          }
-        } else {
-          heardMs = Math.max(0, heardMs - 45);
-          if (speechSeen && Date.now() - lastVoice > 1650) {
-            finish("silence");
-          }
-        }
-      }, 80);
+        if (message.state !== "recording" || phase !== "starting") return;
+        phase = "recording";
+        status("Listening locally. Press Finish speaking when done.");
+        setDeadline(150000, "Recording timed out.");
+        ui("finish").disabled = false;
+        manualFinish = () => {
+          phase = "transcribing";
+          manualFinish = null;
+          ui("finish").disabled = true;
+          status("Transcribing locally with Faster Whisper.");
+          setDeadline(180000, "Local transcription timed out.");
+          port.postMessage({ action: "finish" });
+        };
+      });
+      status("Opening the local microphone.");
+      setDeadline(15000, "Local microphone did not start. Check the Whisper registration.");
+      port.postMessage({ action: "start" });
     });
   }
 
   async function captureAndSend(token) {
-    if (composerText()) {
-      throw new Error("Composer already contains text. Clear or send it manually first.");
+    const editor = composer();
+    if (!editor || !visible(editor) || composerText() || generating()) {
+      throw new Error("Select a conversation with an empty composer and wait for any reply to finish.");
     }
-    if (dictationStop()) {
-      throw new Error("ChatGPT Dictation is already running; stop it manually first.");
-    }
-    const start = dictationStart();
-    if (!start || !visible(start)) {
-      throw new Error("ChatGPT Dictation button not found. Press Check controls.");
-    }
-    const userCountBefore = document.querySelectorAll('[data-message-author-role="user"]').length;
-    let autoSilence = !ui("manual").checked;
-    if (autoSilence) {
-      try {
-        meter = await openVoiceMeter();
-      } catch (error) {
-        autoSilence = false;
-        log("Microphone monitor unavailable (" + error.message + "); manual Finish speaking will work.");
-      }
-    }
-    if (!keepGoing(token)) {
-      await closeMeter();
-      return false;
-    }
-    status("Starting ChatGPT dictation.");
-    start.click();
-    const stopControl = await until(() => dictationStop(), token, 6000);
-    if (!stopControl) {
-      await closeMeter();
-      throw new Error("Dictation did not expose a Submit/Stop control. Check its state manually.");
-    }
-    recording = true;
-    ui("finish").disabled = false;
-    status(autoSilence ? "Listening for your voice." : "Listening. Press Finish speaking when done.");
-    const reason = await waitForEndOfSpeech(token, autoSilence);
-    recording = false;
-    ui("finish").disabled = true;
-    await closeMeter();
+    const userCount = () => document.querySelectorAll('[data-message-author-role="user"]').length;
+    const before = userCount();
+    const previousUser = lastUserMarker();
+    const transcript = await recordLocally(token);
     if (!keepGoing(token)) return false;
-    if (reason === "timeout") {
-      throw new Error("Dictation timed out without a safe stopping point.");
+    if (!transcript) throw new Error("No speech detected.");
+    if (composer() !== editor || composerText() || generating() || (userCount() !== before || lastUserMarker() !== previousUser)) {
+      throw new Error("The conversation or composer changed during recording.");
     }
-    status("Finishing dictation (" + reason + ").");
-    const end = dictationStop();
-    if (!end) throw new Error("Dictation completion button disappeared.");
-    end.click();
-    const transcriptOrSend = await until(() => composerText().length > 0 ||
-      document.querySelectorAll('[data-message-author-role="user"]').length > userCountBefore,
-      token, 16000);
-    if (!transcriptOrSend) {
-      throw new Error("No transcription appeared within 16 seconds. Nothing was sent.");
+    editor.focus();
+    if (!keepGoing(token) || document.activeElement !== editor || composer() !== editor || composerText()) {
+      throw new Error("Could not focus the empty composer.");
     }
-    if (document.querySelectorAll('[data-message-author-role="user"]').length > userCountBefore) {
-      status("ChatGPT submitted the dictated message.");
-      return true;
-    }
-    const composed = composerText();
-    if (!composed) throw new Error("Transcript missing. Nothing was sent.");
+    document.execCommand("insertText", false, transcript);
+    if (composerText() !== transcript) throw new Error("Could not enter the full transcript in the composer.");
     const send = await until(() => {
+      if (composer() !== editor || composerText() !== transcript || generating() || (userCount() !== before || lastUserMarker() !== previousUser)) {
+        throw new Error("The composer changed before sending.");
+      }
       const candidate = sendButton();
-      return candidate && !candidate.disabled ? candidate : null;
+      return visible(candidate) && !candidate.disabled && candidate.getAttribute("aria-disabled") !== "true"
+        ? candidate : null;
     }, token, 5000);
+    if (!keepGoing(token)) return false;
     if (!send) throw new Error("Send button unavailable. Transcript left in composer.");
-    status("Sending your dictated message.");
+    const previous = snapshot();
     send.click();
-    return true;
+    return previous;
   }
 
   async function waitForReply(previous, token) {
@@ -294,14 +236,13 @@
     let unchangedSince = 0;
     const deadline = Date.now() + 210000;
     while (keepGoing(token) && Date.now() < deadline) {
-      const messages = allAssistantMessages();
-      const latest = messages.at(-1);
-      const text = (latest?.innerText || latest?.textContent || "").trim();
-      const isNew = latest && (
-        messages.length > previous.count ||
-        latest !== previous.last ||
-        (text.length > 0 && text !== previous.text)
-      );
+      const latest = lastAssistant();
+      const user = lastUserMarker();
+      const text = messageText(latest);
+      const followsUser = user && user !== previous.user &&
+        Boolean(user.compareDocumentPosition(latest || user) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const isNew = latest && previous.messages.get(latest) !== text &&
+        (followsUser || (!user && (latest.matches(assistantSelector) || latest.querySelector(assistantSelector))));
       if (isNew && text.length > 0) {
         if (candidate !== latest || lastText !== text) {
           candidate = latest;
@@ -309,7 +250,7 @@
           unchangedSince = Date.now();
         }
         if (!generating() && Date.now() - unchangedSince > 3100) {
-          status("Reply completed (" + text.split(/\s+/).length + " words).");
+          status("Reply detected. Generation complete.");
           return latest;
         }
       }
@@ -322,15 +263,16 @@
     for (const audio of document.querySelectorAll("audio")) {
       if (!audio.paused && !audio.ended && !audio.error) return true;
     }
-    const match = /stop (reading|audio|read aloud|speaking)|pause (reading|audio|speech)|stop playback/i;
-    return Boolean(findButton(message, match) || findButton(document, match));
+    return Boolean(findButton(message, playbackLabel) ||
+      (message.matches("button,[role=button]") && playbackLabel.test(describe(message))) ||
+      findButton(conversation(), playbackLabel));
   };
   const readAloudControl = (message) =>
-    findButton(message, /read aloud|listen to|play audio/i);
+    message.matches("button,[role=button]") && readAloudLabel.test(describe(message))
+      ? message : findButton(message, readAloudLabel);
   const moreActions = (message) =>
-    findButton(message, /^more actions|more options|message actions|more$/i) ||
-    Array.from(document.querySelectorAll('button[aria-label="More actions"]')).filter(visible).at(-1) ||
-    null;
+    findButton(message.closest("article, [data-testid^=conversation-turn-]") || message,
+      /^more actions|more options|message actions|more$|m[aá]s acciones|m[aá]s opciones/i);
 
   async function activateReadAloud(message, token) {
     if (!message || !message.isConnected) throw new Error("The assistant message is no longer visible.");
@@ -349,9 +291,10 @@
         '[role="menuitem"],[data-radix-menu-content] button,[role="menu"] button'
       )).filter(visible);
       return menuItems.find((item) =>
-        /read aloud|listen to|play audio/i.test(describe(item)) &&
+        readAloudLabel.test(describe(item)) &&
         item.getAttribute("aria-disabled") !== "true");
     }, token, 3500, 100);
+    if (!keepGoing(token)) return false;
     if (!menuItem) {
       // Some Radix menus only react to pointerdown.
       try {
@@ -360,8 +303,9 @@
       } catch (_) {}
       menuItem = await until(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
         .filter(visible)
-        .find((el) => /read aloud/i.test(describe(el))), token, 2500, 100);
+        .find((el) => /read aloud|leer en voz alta/i.test(describe(el))), token, 2500, 100);
     }
+    if (!keepGoing(token)) return false;
     if (!menuItem) throw new Error("More actions opened, but Read Aloud was not found.");
     menuItem.click();
     log("Selected Read Aloud from ChatGPT's message menu.");
@@ -391,22 +335,16 @@
     throw new Error("Playback did not report completion within five minutes.");
   }
 
-  async function stop() {
-    const wasRecording = recording;
+  function stop() {
     active = false;
     loopMode = false;
     runId += 1;
-    if (manualFinish) manualFinish();
+    cancelCapture?.();
     ui("finish").disabled = true;
     ui("start").disabled = false;
     ui("once").disabled = false;
-    recording = false;
-    await closeMeter();
-    status(wasRecording ?
-      "Stopped. If ChatGPT is still recording, stop its microphone manually." :
-      "Stopped. ChatGPT was left unchanged.");
+    status("Stopped.");
   }
-
   async function runConversation(continuous) {
     if (active) return;
     active = true;
@@ -419,12 +357,11 @@
       if (!composer()) throw new Error("ChatGPT composer not found. Open a conversation first.");
       do {
         if (!keepGoing(token)) break;
-        const before = snapshot();
-        const sent = await captureAndSend(token);
-        if (!sent || !keepGoing(token)) break;
+        const before = await captureAndSend(token);
+        if (!before || !keepGoing(token)) break;
         const answer = await waitForReply(before, token);
         if (!keepGoing(token)) break;
-        await activateReadAloud(answer, token);
+        if (!await activateReadAloud(answer, token)) break;
         await awaitPlayback(token, answer);
         if (!loopMode || !keepGoing(token)) break;
         status("Ready for your next turn.");
@@ -441,8 +378,6 @@
       }
     } finally {
       if (token === runId) {
-        await closeMeter();
-        recording = false;
         manualFinish = null;
         ui("finish").disabled = true;
         ui("start").disabled = false;
@@ -455,10 +390,9 @@
     const last = lastAssistant();
     const data = {
       composer: Boolean(composer()), composerHasText: Boolean(composerText()),
-      dictationStart: describe(dictationStart()) || "NOT FOUND",
-      dictationStop: describe(dictationStop()) || "not active",
       send: describe(sendButton()) || "NOT FOUND",
       assistantMessages: allAssistantMessages().length,
+      userMarker: Boolean(lastUserMarker()),
       readAloudDirect: last ? describe(readAloudControl(last)) || "not visible" : "no response",
       moreActions: last ? describe(moreActions(last)) || "NOT FOUND" : "no response",
       audioElements: document.querySelectorAll("audio").length,
@@ -501,7 +435,7 @@
   window.addEventListener("beforeunload", () => {
     active = false;
     runId++;
-    if (meter) closeMeter();
+    cancelCapture?.();
   });
   setInterval(() => {
     if (active && location.href !== currentRoute) {

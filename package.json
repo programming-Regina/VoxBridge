@@ -2,10 +2,10 @@
   "name": "coveloop-windows",
   "version": "0.1.0",
   "private": true,
-  "description": "Experimental local Chrome extension for ChatGPT Dictation + Read Aloud turn-taking",
+  "description": "Local Faster Whisper and ChatGPT Read Aloud for Chrome",
   "scripts": {
     "test": "node tests/simulate.js",
-    "check": "node --check extension/content.js"
+    "check": "node --check extension/content.js && node --check extension/background.js"
   },
   "devDependencies": {
     "jsdom": "^27.0.0"

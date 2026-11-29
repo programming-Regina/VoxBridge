@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CoveLoop for Windows (local prototype)",
-  "description": "Opt-in dictation and Read Aloud loop within ChatGPT. No servers or API keys.",
+  "description": "Local Faster Whisper and ChatGPT Read Aloud",
   "version": "0.1.0",
   "content_scripts": [
     {
@@ -14,5 +14,11 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
 }
