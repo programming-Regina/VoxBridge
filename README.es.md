@@ -153,7 +153,9 @@ npm test
 
 ## Autoría y mantenimiento
 
-VoxBridge es desarrollado y mantenido por **Regina Molares**. [LinkedIn](https://www.linkedin.com/in/regina-molares)
+VoxBridge es desarrollado y mantenido por **Regina Molares**.
+
+[![LinkedIn: Regina Molares](docs/images/badge-linkedin.svg)](https://www.linkedin.com/in/regina-molares)
 
 ## Agradecimientos y licencia
 
