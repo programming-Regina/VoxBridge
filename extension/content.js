@@ -8,16 +8,26 @@
   const root = document.createElement("div");
   root.id = "voxbridge-root";
   const shadow = root.attachShadow({ mode: "closed" });
+  const logo =
+    '<svg class="logo" viewBox="0 0 48 20" aria-hidden="true" focusable="false">' +
+    '<path class="logo-accent" d="M14 10 Q24 24 34 10 M19 7q-3 3 0 6 M29 7q3 3 0 6"/>' +
+    '<path class="logo-wave" d="M1 10h3l2-4 2 8 2-12 2 15 2-7 Q24-4 34 10h2l2-4 2 8 2-12 2 15 2-7h1"/>' +
+    '<circle cx="21.5" cy="10" r=".9"/><circle cx="24" cy="10" r=".9"/><circle cx="26.5" cy="10" r=".9"/>' +
+    '</svg>';
   shadow.innerHTML =
     '<style>' +
     ':host{all:initial}*{box-sizing:border-box}' +
     '.pill{position:fixed;left:16px;bottom:18px;z-index:2147483647;background:#202838;color:white;' +
     'font:600 13px system-ui,sans-serif;border-radius:22px;padding:10px 15px;border:1px solid #7987a2;' +
-    'box-shadow:0 6px 24px #0005;cursor:pointer}' +
+    'box-shadow:0 6px 24px #0005;cursor:pointer;display:flex;align-items:center;gap:8px}' +
     '.panel{position:fixed;left:16px;bottom:62px;width:330px;max-width:calc(100vw - 32px);max-height:80vh;' +
     'overflow:auto;z-index:2147483647;background:#182232;color:#f3f5f9;font:13px/1.45 system-ui,sans-serif;' +
     'border:1px solid #546078;border-radius:13px;padding:16px;box-shadow:0 12px 36px #0008}' +
-    'h3{font-size:17px;letter-spacing:.1px;margin:0 0 3px}p{margin:4px 0 12px;color:#cbd4e4}' +
+    'h3{display:flex;align-items:center;gap:8px;font-size:17px;letter-spacing:.1px;margin:0 0 3px}' +
+    'p{margin:4px 0 12px;color:#cbd4e4}' +
+    '.logo{width:36px;height:16px;flex:none;fill:#f3f5f9}.panel .logo{width:42px;height:18px}' +
+    '.logo path{fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}' +
+    '.logo-wave{stroke:#f3f5f9}.logo-accent{stroke:#9ad5ac}' +
     '.status{font-weight:650;color:#bce5cc;margin:8px 0 12px;min-height:19px}' +
     '.mic{font-weight:650;margin:8px 0}.mic[data-state=on]{color:#f6cf80}' +
     '.settings{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.settings input{width:54px}' +
@@ -29,9 +39,10 @@
     'overflow:auto;white-space:pre-wrap;border-top:1px solid #51617b;padding-top:8px;margin-top:10px}' +
     '.foot{font-size:11px;color:#acbcd0;margin:8px 0 0}' +
     '</style>' +
-    '<button id="pill" class="pill" title="Toggle VoxBridge controls">🎙 VoxBridge · Off</button>' +
+    '<button id="pill" class="pill" title="Toggle VoxBridge controls">' + logo +
+    '<span id="pill-label">VoxBridge · Off</span></button>' +
     '<section id="panel" class="panel" hidden>' +
-    '<h3>🎙 VoxBridge <small>Alpha</small></h3>' +
+    '<h3>' + logo + '<span>VoxBridge <small>Alpha</small></span></h3>' +
     '<p>Your voice. Your pace. Your conversation.</p>' +
     '<div class="settings"><label>Turn ending <select id="ending">' +
     '<option value="manual">Manual</option><option value="auto">Automatic</option></select></label>' +
@@ -55,7 +66,7 @@
   };
   const status = (message) => {
     ui("status").textContent = message;
-    ui("pill").textContent = "🎙 VoxBridge · " + message.split(".")[0].slice(0, 28);
+    ui("pill-label").textContent = "VoxBridge · " + message.split(".")[0].slice(0, 28);
     log(message);
   };
 
@@ -69,9 +80,63 @@
   let runId = 0;
   let manualFinish = null;
   let cancelCapture = null;
-  let currentRoute = location.href;
-  const keepGoing = (token) => active && token === runId && location.href === currentRoute;
-  const visible = (el) => Boolean(el && el.isConnected && el.getClientRects().length &&
+  let currentRoute;
+  let newChatSubmission;
+  const pathAt = (url) => new URL(url, location.href).pathname.replace(/\/+$/, "") || "/";
+  const chatId = (path) => path.match(/\/c\/([^/]+)$/)?.[1];
+  function newChatContext(path) {
+    if (path === "/") return "/";
+    const match = path.match(/^\/g\/([^/]+)(?:\/project)?$/);
+    if (!match) return null;
+    const slug = match[1];
+    return slug.match(/^(g-p-[a-f0-9]{32}|g-[a-z0-9]+)(?:-|$)/i)?.[1] || slug;
+  }
+
+  const historyEntry = () => window.navigation?.currentEntry?.key ?? history.length;
+
+  function routeAllowed() {
+    const path = pathAt(location.href);
+    if (path === currentRoute) return !newChatSubmission?.candidate;
+    const pending = newChatSubmission;
+    if (!pending) return false;
+    if (pending.candidate) return pending.candidate === path;
+
+    const landing = path.replace(/\/c\/[^/]+$/, "") || "/";
+    if (!chatId(path) || newChatContext(landing) !== pending.context || Date.now() >= pending.expires) {
+      return false;
+    }
+    if (pending.user) {
+      // Allow one replacement of the initial chat URL in the same history entry.
+      if (pending.replaced || pending.entry !== historyEntry()) return false;
+      pending.replaced = true;
+    }
+    pending.candidate = path;
+    return true;
+  }
+  function stopOnNavigation(trigger) {
+    const nextPath = pathAt(location.href);
+    const pending = newChatSubmission;
+    const navigation = {
+      trigger,
+      fromChat: Boolean(chatId(currentRoute)),
+      toChat: Boolean(chatId(nextPath)),
+      sameChatId: Boolean(chatId(currentRoute)) && chatId(currentRoute) === chatId(nextPath),
+      firstReplyPending: Boolean(pending),
+      sameHistoryEntry: pending?.user ? pending.entry === historyEntry() : null
+    };
+    stop();
+    log("NAVIGATION CHECK: " + JSON.stringify(navigation));
+    log("Stopped because you changed ChatGPT conversations.");
+  }
+
+  function keepGoing(token) {
+    if (!active || token !== runId) return false;
+    if (routeAllowed()) return true;
+    stopOnNavigation("route");
+    return false;
+  }
+  const visible = (el) => Boolean(el && el.isConnected && !el.closest('[hidden],[inert],[aria-hidden="true"]') &&
+    el.getClientRects().length &&
     getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden");
   const describe = (el) => [
     el?.getAttribute("aria-label"), el?.getAttribute("title"), el?.getAttribute("data-testid"),
@@ -82,16 +147,18 @@
   const findButton = (scope, regex) => buttons(scope).find((el) => regex.test(describe(el))) || null;
 
   function composer() {
-    return document.querySelector('#prompt-textarea,[data-testid="prompt-textarea"],' +
-      'form [contenteditable="true"][role="textbox"],form div[contenteditable="true"],' +
-      'form textarea');
+    const editors = document.querySelectorAll('#prompt-textarea,[data-testid="prompt-textarea"]');
+    return Array.from(editors).findLast(visible) ||
+      Array.from(document.querySelectorAll('form [contenteditable="true"][role="textbox"],' +
+        'form div[contenteditable="true"],form textarea')).findLast(visible) || null;
   }
   function composerText() {
     const el = composer();
-    return (el?.value ?? el?.innerText ?? el?.textContent ?? "").trim();
+    return (el?.value ?? el?.innerText ?? el?.textContent ?? "").replace(/[\u200B\uFEFF]/g, "").trim();
   }
   function sendButton() {
-    return document.querySelector('button[data-testid="send-button"],button[aria-label="Send prompt"]') ||
+    const candidates = document.querySelectorAll('button[data-testid="send-button"],button[aria-label="Send prompt"]');
+    return Array.from(candidates).findLast(visible) ||
       findButton(document, /send prompt|send dictated message|^send$/i);
   }
   const assistantSelector = '[data-turn="assistant"],[data-message-author-role="assistant"]';
@@ -99,14 +166,31 @@
   const readAloudLabel = /read aloud|read-aloud|listen to|play audio|leer en voz alta/i;
   const playbackLabel = /stop (reading|audio|read aloud|speaking)|pause (reading|audio|speech)|stop playback|detener lectura|pausar lectura/i;
 
-  function conversation() {
-    return document.querySelector('[aria-label="Conversation"],[aria-label="Conversación"]') ||
-      document.querySelector('main,[role="main"]') || document;
-  }
+  const userSelector = '[data-turn="user"],[data-message-author-role="user"]';
+  const threadSelector = '[aria-label="Conversation"],[aria-label="Conversación"]';
 
+  function conversation() {
+    const id = chatId(pathAt(location.href));
+    const regions = Array.from(document.querySelectorAll(threadSelector)).filter((region) => {
+      const owner = region.closest('[data-conversation-id]')?.getAttribute('data-conversation-id');
+      return visible(region) && (!owner || owner === id);
+    });
+    const owned = regions.findLast((region) =>
+      id && region.closest('[data-conversation-id]')?.getAttribute('data-conversation-id') === id);
+    if (owned) return owned;
+
+    // The thread and composer may live in separate main landmarks after client-side navigation.
+    const hasMessages = (region) => Array.from(region.querySelectorAll(assistantSelector + "," + userSelector))
+      .some(visible) || Boolean(findButton(region, readAloudLabel));
+    const thread = regions.findLast(hasMessages);
+    if (thread) return thread;
+    const mains = Array.from(document.querySelectorAll('main,[role="main"]')).filter(visible);
+    return mains.findLast(hasMessages) || regions.at(-1) ||
+      composer()?.closest('main,[role="main"]') || mains.at(-1) || document;
+  }
   function allAssistantMessages() {
     const thread = conversation();
-    const messages = Array.from(thread.querySelectorAll(assistantSelector));
+    const messages = Array.from(thread.querySelectorAll(assistantSelector)).filter(visible);
     const turns = new Set(messages.map((message) => message.closest(turnSelector) || message));
     // Some layouts expose the response toolbar but no assistant role attribute.
     for (const button of buttons(thread)) {
@@ -123,10 +207,10 @@
     (message?.matches("button,[role=button]") ? describe(message) : "");
   function lastUserMarker() {
     const thread = conversation();
-    const userSelector = '[data-turn="user"],[data-message-author-role="user"]';
     const markers = thread.querySelectorAll(userSelector +
       ',h1,h2,h3,h4,h5,h6,[role="heading"],button,[role="button"]');
     return Array.from(markers).findLast((element) => {
+      if (!visible(element)) return false;
       if (element.matches(userSelector)) return true;
       if (element.matches('button,[role="button"]')) {
         const label = element.getAttribute("aria-label") || element.getAttribute("title") || element.textContent;
@@ -135,6 +219,53 @@
       return /^(you said|dijiste)\s*:?$/i.test(element.textContent.trim());
     }) || null;
   }
+  const normalize = (text) => text.trim().replace(/\s+/g, " ");
+  function matchesSubmittedUser(marker, transcript) {
+    if (!marker) return false;
+    const expected = normalize(transcript);
+    const explicit = marker.closest(userSelector) || marker.closest(turnSelector)?.querySelector(userSelector);
+    if (explicit) return normalize(messageText(explicit)) === expected ||
+      Array.from(explicit.querySelectorAll("p,span,div")).some((part) => normalize(messageText(part)) === expected);
+
+    // Some layouts identify the user turn only through its heading or toolbar.
+    const thread = conversation();
+    for (let block = marker.parentElement; block && block !== thread; block = block.parentElement) {
+      if (block.contains(composer()) || block.querySelector(assistantSelector) ||
+          findButton(block, readAloudLabel)) return false;
+      if (Array.from(block.querySelectorAll("p,span,div")).some((part) =>
+        !part.contains(marker) && visible(part) && normalize(messageText(part)) === expected)) return true;
+    }
+    return false;
+  }
+
+  function submittedMessageId(marker) {
+    return (marker?.closest("[data-message-id]") ||
+      marker?.closest(turnSelector)?.querySelector('[data-message-author-role="user"][data-message-id]'))
+      ?.getAttribute("data-message-id");
+  }
+
+  function confirmNewChat() {
+    const pending = newChatSubmission;
+    if (!pending || (pending.user && !pending.candidate)) return true;
+    if (pending.candidate && !composerText()) {
+      const user = lastUserMarker();
+      const id = submittedMessageId(user);
+      const sameUser = !pending.user || pending.user === user || (id && id === pending.messageId);
+      if (sameUser && matchesSubmittedUser(user, pending.transcript)) {
+        currentRoute = pending.candidate;
+        pending.candidate = null;
+        pending.user = user;
+        pending.messageId = id;
+        pending.entry = historyEntry();
+        log(pending.replaced ? "Chat URL updated for the same first message." : "New chat confirmed after the first message.");
+        return true;
+      }
+    }
+    if (Date.now() >= pending.expires) {
+      throw new Error("Could not confirm the new chat after sending the first message.");
+    }
+    return false;
+  }
   function snapshot() {
     return {
       messages: new Map(allAssistantMessages().map((message) => [message, messageText(message)])),
@@ -142,8 +273,13 @@
     };
   }
   function generating() {
-    return !!(document.querySelector('button[data-testid="stop-button"],button[aria-label="Stop generating"]') ||
-      findButton(document, /stop generating|stop response|detener generaci[oó]n|detener respuesta/i));
+    const candidates = document.querySelectorAll('button[data-testid="stop-button"],button[aria-label],button[title]');
+    return Array.from(candidates).some((button) => {
+      if (!visible(button) || button.disabled || button.getAttribute("aria-disabled") === "true") return false;
+      const label = button.getAttribute("aria-label") || button.getAttribute("title") || "";
+      return button.dataset.testid === "stop-button" ||
+        /^(stop generating|stop response|stop streaming|detener generaci[oó]n|detener respuesta)$/i.test(label.trim());
+    });
   }
   async function until(predicate, token, maxMs, gap = 200) {
     const expires = Date.now() + maxMs;
@@ -230,9 +366,9 @@
 
   async function captureAndSend(token) {
     const editor = composer();
-    if (!editor || !visible(editor) || composerText() || generating()) {
-      throw new Error("Select a conversation with an empty composer and wait for any reply to finish.");
-    }
+    if (!editor) throw new Error("No visible ChatGPT message composer found.");
+    if (composerText()) throw new Error("Clear the message composer before starting VoxBridge.");
+    if (generating()) throw new Error("Wait for ChatGPT to finish generating before starting VoxBridge.");
     const userCount = () => document.querySelectorAll('[data-message-author-role="user"]').length;
     const before = userCount();
     const previousUser = lastUserMarker();
@@ -264,6 +400,11 @@
     if (!keepGoing(token)) return false;
     if (!send) throw new Error("Send button unavailable. Transcript left in composer.");
     const previous = snapshot();
+    const context = newChatContext(currentRoute);
+    if (context && !previous.user) {
+      newChatSubmission = { context, transcript, expires: Date.now() + 20000 };
+      log("Waiting to confirm the new conversation after Send.");
+    }
     send.click();
     return previous;
   }
@@ -275,6 +416,10 @@
     let unchangedSince = 0;
     const deadline = Date.now() + 210000;
     while (keepGoing(token) && Date.now() < deadline) {
+      if (!confirmNewChat()) {
+        await sleep(300);
+        continue;
+      }
       const latest = lastAssistant();
       const user = lastUserMarker();
       const text = messageText(latest);
@@ -289,6 +434,7 @@
           unchangedSince = Date.now();
         }
         if (!generating() && Date.now() - unchangedSince > 3100) {
+          newChatSubmission = null;
           status("Reply detected. Generation complete.");
           return latest;
         }
@@ -378,6 +524,7 @@
     active = false;
     loopMode = false;
     runId += 1;
+    newChatSubmission = null;
     cancelCapture?.();
     ui("finish").disabled = true;
     ui("start").disabled = false;
@@ -388,7 +535,7 @@
     if (active) return;
     active = true;
     loopMode = continuous;
-    currentRoute = location.href;
+    currentRoute = pathAt(location.href);
     const token = ++runId;
     ui("start").disabled = true;
     ui("once").disabled = true;
@@ -417,6 +564,7 @@
       }
     } finally {
       if (token === runId) {
+        newChatSubmission = null;
         manualFinish = null;
         ui("finish").disabled = true;
         ui("start").disabled = false;
@@ -428,7 +576,9 @@
   function diagnose() {
     const last = lastAssistant();
     const data = {
+      navigationFix: 4,
       composer: Boolean(composer()), composerHasText: Boolean(composerText()),
+      generating: generating(),
       send: describe(sendButton()) || "NOT FOUND",
       assistantMessages: allAssistantMessages().length,
       userMarker: Boolean(lastUserMarker()),
@@ -456,7 +606,7 @@
     const last = lastAssistant();
     if (!last) return status("No assistant response visible.");
     active = true;
-    currentRoute = location.href;
+    currentRoute = pathAt(location.href);
     const token = ++runId;
     try {
       await activateReadAloud(last, token);
@@ -474,15 +624,28 @@
   ui("finish").disabled = true;
   ui("panel").hidden = false;
   status("Idle. Nothing is recording.");
+  document.addEventListener("visibilitychange", () => {
+    if (!active || !document.hidden) return;
+    stop();
+    log("Stopped because the ChatGPT tab is no longer visible.");
+  });
   window.addEventListener("beforeunload", () => {
     active = false;
     runId++;
     cancelCapture?.();
   });
+  window.addEventListener("popstate", () => {
+    if (active) keepGoing(runId);
+  });
+  document.addEventListener("click", (event) => {
+    if (!active || !event.isTrusted) return;
+    const link = event.target.closest?.("a[href]");
+    if (!link || link.origin !== location.origin || event.ctrlKey || event.metaKey || event.shiftKey ||
+        link.target === "_blank") return;
+    const path = pathAt(link.href);
+    if (path !== currentRoute && (chatId(path) || newChatContext(path))) stopOnNavigation("chat link");
+  }, true);
   setInterval(() => {
-    if (active && location.href !== currentRoute) {
-      stop();
-      log("Stopped because you changed ChatGPT conversations.");
-    }
+    if (active) keepGoing(runId);
   }, 1000);
 })();
