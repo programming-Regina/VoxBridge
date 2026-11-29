@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "CoveLoop for Windows (local prototype)",
-  "description": "Local Faster Whisper and ChatGPT Read Aloud",
+  "name": "VoxBridge",
+  "description": "An open-source, local-first voice interface for ChatGPT, designed to preserve the Standard Voice experience.",
   "version": "0.1.0",
+  "version_name": "0.1.0 Alpha",
   "content_scripts": [
     {
       "matches": [

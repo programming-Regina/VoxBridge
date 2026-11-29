@@ -12,13 +12,13 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw "Python del entorno local no encontrado en $python"
 }
 
-$name = 'com.arborloop.whisper'
-$directory = Join-Path $env:LOCALAPPDATA 'ArborLoop'
+$name = 'com.voxbridge.whisper'
+$directory = Join-Path $env:LOCALAPPDATA 'VoxBridge'
 New-Item -ItemType Directory -Path $directory -Force | Out-Null
 $manifest = Join-Path $directory "$name.json"
 $json = @{
     name = $name
-    description = 'ArborLoop local Faster Whisper host'
+    description = 'VoxBridge local Faster Whisper host'
     path = $launcher
     type = 'stdio'
     allowed_origins = @("chrome-extension://$ExtensionId/")
@@ -31,4 +31,4 @@ try {
 } finally {
     $key.Dispose()
 }
-Write-Host 'Faster Whisper registrado para esta extension de Chrome.'
+Write-Host 'VoxBridge registered for this Chrome extension.'

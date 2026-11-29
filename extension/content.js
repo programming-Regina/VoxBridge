@@ -1,12 +1,12 @@
-/* CoveLoop for Windows v0.1.0
+/* VoxBridge v0.1.0 Alpha
  * Local Faster Whisper with ChatGPT Read Aloud. */
 (() => {
   "use strict";
-  if (document.getElementById("coveloop-root")) return;
+  if (document.getElementById("voxbridge-root")) return;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const root = document.createElement("div");
-  root.id = "coveloop-root";
+  root.id = "voxbridge-root";
   const shadow = root.attachShadow({ mode: "closed" });
   shadow.innerHTML =
     '<style>' +
@@ -29,10 +29,10 @@
     'overflow:auto;white-space:pre-wrap;border-top:1px solid #51617b;padding-top:8px;margin-top:10px}' +
     '.foot{font-size:11px;color:#acbcd0;margin:8px 0 0}' +
     '</style>' +
-    '<button id="pill" class="pill" title="Toggle CoveLoop controls">🎙 CoveLoop · Off</button>' +
+    '<button id="pill" class="pill" title="Toggle VoxBridge controls">🎙 VoxBridge · Off</button>' +
     '<section id="panel" class="panel" hidden>' +
-    '<h3>🎙 CoveLoop for Windows</h3>' +
-    '<p>Faster Whisper → ChatGPT → Read Aloud (if available).</p>' +
+    '<h3>🎙 VoxBridge <small>Alpha</small></h3>' +
+    '<p>Your voice. Your pace. Your conversation.</p>' +
     '<div class="settings"><label>Turn ending <select id="ending">' +
     '<option value="manual">Manual</option><option value="auto">Automatic</option></select></label>' +
     '<label>Silence (seconds) <input id="silence" type="number" min="1" max="30" value="5" disabled></label></div>' +
@@ -51,11 +51,11 @@
     const line = new Date().toLocaleTimeString() + "  " + message;
     ui("logs").textContent = (ui("logs").textContent + "\n" + line).trim().split("\n").slice(-35).join("\n");
     ui("logs").scrollTop = ui("logs").scrollHeight;
-    console.info("[CoveLoop]", message);
+    console.info("[VoxBridge]", message);
   };
   const status = (message) => {
     ui("status").textContent = message;
-    ui("pill").textContent = "🎙 CoveLoop · " + message.split(".")[0].slice(0, 28);
+    ui("pill").textContent = "🎙 VoxBridge · " + message.split(".")[0].slice(0, 28);
     log(message);
   };
 
@@ -157,7 +157,7 @@
 
   function recordLocally(token, silenceSeconds) {
     return new Promise((resolve, reject) => {
-      const port = chrome.runtime.connect({ name: "arborloop-whisper" });
+      const port = chrome.runtime.connect({ name: "voxbridge-whisper" });
       let phase = "starting";
       let timeout;
       const finish = (error, transcript) => {

@@ -1,4 +1,4 @@
-"""Native Messaging host for Chrome. Audio stays in this process."""
+"""VoxBridge Native Messaging host for Chrome. Audio stays in this process."""
 import json
 import struct
 import sys

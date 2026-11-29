@@ -1,10 +1,10 @@
 {
-  "name": "coveloop-windows",
+  "name": "voxbridge",
   "version": "0.1.0",
   "private": true,
-  "description": "Local Faster Whisper and ChatGPT Read Aloud for Chrome",
+  "description": "An open-source, local-first voice interface for ChatGPT, designed to preserve the Standard Voice experience.",
   "scripts": {
-    "test": "node tests/simulate.js",
+    "test": "node tests/native-messaging.js && node tests/simulate.js",
     "check": "node --check extension/content.js && node --check extension/background.js"
   },
   "devDependencies": {

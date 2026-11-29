@@ -1,28 +1,44 @@
 // Relay only this extension's conversation controls to the local host.
 chrome.runtime.onConnect.addListener((client) => {
-  if (client.name !== "arborloop-whisper") return;
-  const native = chrome.runtime.connectNative("com.arborloop.whisper");
+  if (client.name !== "voxbridge-whisper") return;
+
+  let native;
   let connected = true;
+  let start;
+  let received = false;
+  let completed = false;
+
+  function connect(host, allowLegacy) {
+    const port = chrome.runtime.connectNative(host);
+    native = port;
+    port.onMessage.addListener((message) => {
+      if (!connected) return;
+      received = true;
+      completed = message.state === "transcribed" || message.state === "error";
+      client.postMessage(message);
+    });
+    port.onDisconnect.addListener(() => {
+      const error = chrome.runtime.lastError?.message;
+      if (!connected) return;
+      if (allowLegacy && !received && /specified native messaging host not found/i.test(error || "")) {
+        // Existing installations can keep their Windows registration.
+        connect("com.arborloop.whisper", false);
+        if (start) native.postMessage(start);
+        return;
+      }
+      connected = false;
+      if (!completed) client.postMessage({ state: "error", error: error || "Local Whisper exited." });
+    });
+  }
+
+  connect("com.voxbridge.whisper", true);
   client.onMessage.addListener((message) => {
     if (!connected) return;
     if (message.action === "start") {
-      native.postMessage({ action: "start", silenceSeconds: message.silenceSeconds ?? null });
+      start = { action: "start", silenceSeconds: message.silenceSeconds ?? null };
+      native.postMessage(start);
     } else if (message.action === "finish") {
       native.postMessage({ action: "finish" });
-    }
-  });
-  let completed = false;
-  native.onMessage.addListener((message) => {
-    completed = message.state === "transcribed" || message.state === "error";
-    if (connected) client.postMessage(message);
-  });
-  native.onDisconnect.addListener(() => {
-    const error = chrome.runtime.lastError?.message;
-    if (connected) {
-      connected = false;
-      if (!completed) {
-        client.postMessage({ state: "error", error: error || "Local Whisper exited." });
-      }
     }
   });
   client.onDisconnect.addListener(() => {

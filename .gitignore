@@ -8,3 +8,24 @@ node_modules/
 Thumbs.db
 __pycache__/
 dist/
+
+# Local environments, caches, audio, models, and private test material
+.venv/
+venv/
+.cache/
+.pytest_cache/
+models/
+*.py[cod]
+*.onnx
+*.safetensors
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.webm
+*.tmp
+recordings/
+transcripts/
+/tests/test_whisper.py

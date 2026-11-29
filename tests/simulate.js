@@ -52,7 +52,7 @@ addPlayback(doc.querySelector('[aria-label="Read aloud"]'));
 win.chrome = {
   runtime: {
     connect({ name }) {
-      assert.equal(name, 'arborloop-whisper');
+      assert.equal(name, 'voxbridge-whisper');
       let onMessage;
       let disconnected = false;
       return {
@@ -114,8 +114,8 @@ doc.querySelector('[data-testid="send-button"]').addEventListener('click', () =>
 });
 
 win.eval(code);
-const panel = doc.querySelector('#coveloop-root')?.shadowRoot;
-assert.ok(panel, 'CoveLoop should inject its controls');
+const panel = doc.querySelector('#voxbridge-root')?.shadowRoot;
+assert.ok(panel, 'VoxBridge should inject its controls');
 const ui = (id) => panel.querySelector('#' + id);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(predicate, description) {
