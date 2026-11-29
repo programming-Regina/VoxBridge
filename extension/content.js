@@ -19,6 +19,8 @@
     'border:1px solid #546078;border-radius:13px;padding:16px;box-shadow:0 12px 36px #0008}' +
     'h3{font-size:17px;letter-spacing:.1px;margin:0 0 3px}p{margin:4px 0 12px;color:#cbd4e4}' +
     '.status{font-weight:650;color:#bce5cc;margin:8px 0 12px;min-height:19px}' +
+    '.mic{font-weight:650;margin:8px 0}.mic[data-state=on]{color:#f6cf80}' +
+    '.settings{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.settings input{width:54px}' +
     '.actions{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:8px}' +
     'button{font:600 12px system-ui,sans-serif;cursor:pointer;border-radius:7px;padding:8px 10px;' +
     'background:#334259;color:white;border:1px solid #77839a}button.primary{background:#47745b;border-color:#9ad5ac}' +
@@ -31,6 +33,10 @@
     '<section id="panel" class="panel" hidden>' +
     '<h3>🎙 CoveLoop for Windows</h3>' +
     '<p>Faster Whisper → ChatGPT → Read Aloud (if available).</p>' +
+    '<div class="settings"><label>Turn ending <select id="ending">' +
+    '<option value="manual">Manual</option><option value="auto">Automatic</option></select></label>' +
+    '<label>Silence (seconds) <input id="silence" type="number" min="1" max="30" value="5" disabled></label></div>' +
+    '<div id="mic" class="mic" role="status" data-state="off">Microphone off</div>' +
     '<div id="status" class="status">Idle. Nothing is recording.</div>' +
     '<div class="actions"><button id="start" class="primary">Start continuous</button>' +
     '<button id="once">One turn</button><button id="stop" class="danger">Stop</button></div>' +
@@ -51,6 +57,11 @@
     ui("status").textContent = message;
     ui("pill").textContent = "🎙 CoveLoop · " + message.split(".")[0].slice(0, 28);
     log(message);
+  };
+
+  const setMic = (state, label) => {
+    ui("mic").dataset.state = state;
+    ui("mic").textContent = label;
   };
 
   let active = false;
@@ -144,7 +155,7 @@
     return null;
   }
 
-  function recordLocally(token) {
+  function recordLocally(token, silenceSeconds) {
     return new Promise((resolve, reject) => {
       const port = chrome.runtime.connect({ name: "arborloop-whisper" });
       let phase = "starting";
@@ -157,12 +168,22 @@
         manualFinish = null;
         ui("finish").disabled = true;
         port.disconnect();
+        setMic("off", "Microphone off");
         if (error) reject(new Error(error));
         else resolve(transcript);
       };
       const setDeadline = (milliseconds, message) => {
         clearTimeout(timeout);
         timeout = setTimeout(() => finish(message), milliseconds);
+      };
+      const finishSpeaking = (message) => {
+        if (phase !== "recording") return;
+        phase = "closing";
+        manualFinish = null;
+        ui("finish").disabled = true;
+        status(message);
+        setDeadline(15000, "The local microphone did not confirm closure.");
+        port.postMessage({ action: "finish" });
       };
       cancelCapture = () => finish(null, "");
       port.onDisconnect.addListener(() => {
@@ -171,26 +192,39 @@
       port.onMessage.addListener((message) => {
         if (!keepGoing(token)) return finish(null, "");
         if (message.state === "error") return finish(message.error);
+        if (message.state === "processing" && phase === "closing") {
+          phase = "transcribing";
+          setMic("off", "Microphone off");
+          status("Transcribing locally with Faster Whisper.");
+          setDeadline(180000, "Local transcription timed out.");
+          return;
+        }
         if (message.state === "transcribed" && phase === "transcribing") {
           return finish(null, message.text);
         }
+        if (phase === "recording" && silenceSeconds !== null) {
+          if (message.state === "calibrated") {
+            setMic("on", "Microphone on");
+            status("Listening locally. Speak when ready.");
+          } else if (message.state === "speech") {
+            status("Speech detected. Waiting for " + silenceSeconds + " seconds of silence.");
+          } else if (message.state === "silence") {
+            finishSpeaking("Silence detected. Closing the local microphone.");
+          }
+          return;
+        }
         if (message.state !== "recording" || phase !== "starting") return;
         phase = "recording";
-        status("Listening locally. Press Finish speaking when done.");
+        setMic("on", silenceSeconds === null ? "Microphone on" : "Microphone on · calibrating");
+        status(silenceSeconds === null ? "Listening locally. Press Finish speaking when done." :
+          "Calibrating ambient noise. Wait before speaking.");
         setDeadline(150000, "Recording timed out.");
         ui("finish").disabled = false;
-        manualFinish = () => {
-          phase = "transcribing";
-          manualFinish = null;
-          ui("finish").disabled = true;
-          status("Transcribing locally with Faster Whisper.");
-          setDeadline(180000, "Local transcription timed out.");
-          port.postMessage({ action: "finish" });
-        };
+        manualFinish = () => finishSpeaking("Closing the local microphone.");
       });
       status("Opening the local microphone.");
       setDeadline(15000, "Local microphone did not start. Check the Whisper registration.");
-      port.postMessage({ action: "start" });
+      port.postMessage({ action: "start", silenceSeconds });
     });
   }
 
@@ -202,7 +236,12 @@
     const userCount = () => document.querySelectorAll('[data-message-author-role="user"]').length;
     const before = userCount();
     const previousUser = lastUserMarker();
-    const transcript = await recordLocally(token);
+    if (playbackDetected(lastAssistant())) throw new Error("Wait for playback to finish before recording.");
+    const silenceSeconds = ui("ending").value === "auto" ? ui("silence").valueAsNumber : null;
+    if (silenceSeconds !== null && (!Number.isInteger(silenceSeconds) || silenceSeconds < 1 || silenceSeconds > 30)) {
+      throw new Error("Choose a whole number between 1 and 30 seconds of silence.");
+    }
+    const transcript = await recordLocally(token, silenceSeconds);
     if (!keepGoing(token)) return false;
     if (!transcript) throw new Error("No speech detected.");
     if (composer() !== editor || composerText() || generating() || (userCount() !== before || lastUserMarker() !== previousUser)) {
@@ -263,8 +302,8 @@
     for (const audio of document.querySelectorAll("audio")) {
       if (!audio.paused && !audio.ended && !audio.error) return true;
     }
-    return Boolean(findButton(message, playbackLabel) ||
-      (message.matches("button,[role=button]") && playbackLabel.test(describe(message))) ||
+    return Boolean((message && findButton(message, playbackLabel)) ||
+      (message?.matches("button,[role=button]") && playbackLabel.test(describe(message))) ||
       findButton(conversation(), playbackLabel));
   };
   const readAloudControl = (message) =>
@@ -402,6 +441,9 @@
     status("Check complete. See the log below.");
   }
 
+  ui("ending").addEventListener("change", () => {
+    ui("silence").disabled = ui("ending").value !== "auto";
+  });
   ui("start").addEventListener("click", () => runConversation(true));
   ui("once").addEventListener("click", () => runConversation(false));
   ui("stop").addEventListener("click", () => stop());

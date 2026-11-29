@@ -2,6 +2,8 @@
 import json
 import struct
 import sys
+from queue import SimpleQueue
+from threading import Thread
 
 import sounddevice as sd
 import numpy as np
@@ -27,24 +29,106 @@ def reply(**message):
     sys.stdout.buffer.flush()
 
 
+class SilenceDetector:
+    """Calibrate on ambient noise, then require sustained speech before timing silence."""
+
+    CALIBRATION_SECONDS = 1.0
+    MIN_SPEECH_SECONDS = 0.24
+    BLOCK_SAMPLES = 320
+    MIN_THRESHOLD = 0.004
+
+    def __init__(self, silence_seconds):
+        self.calibration_samples = round(self.CALIBRATION_SECONDS * SAMPLE_RATE)
+        self.silence_samples = round(silence_seconds * SAMPLE_RATE)
+        self.speech_samples = round(self.MIN_SPEECH_SECONDS * SAMPLE_RATE)
+        self.ambient = []
+        self.calibrated_samples = 0
+        self.threshold = None
+        self.voiced = 0
+        self.quiet = 0
+        self.heard_speech = False
+        self.finished = False
+
+    def update(self, audio):
+        count = len(audio)
+        if not count or self.finished:
+            return None
+        level = float(np.sqrt(np.dot(audio, audio) / count))
+        if self.threshold is None:
+            self.ambient.append(level)
+            self.calibrated_samples += count
+            if self.calibrated_samples >= self.calibration_samples:
+                # The median lets brief sounds during calibration pass without setting the floor.
+                self.threshold = max(self.MIN_THRESHOLD, float(np.median(self.ambient)) * 2.5)
+                return "calibrated"
+            return None
+
+        if level >= self.threshold:
+            self.voiced += count
+            if self.voiced >= self.speech_samples:
+                self.quiet = 0
+                if not self.heard_speech:
+                    self.heard_speech = True
+                    return "speech"
+        else:
+            # Short clicks or background transients do not restart the quiet interval.
+            self.quiet += self.voiced + count if self.voiced < self.speech_samples else count
+            self.voiced = 0
+            if self.heard_speech and self.quiet >= self.silence_samples:
+                self.finished = True
+                return "silence"
+        return None
+
+
+def publish_recording_events(events):
+    while (state := events.get()) is not None:
+        try:
+            reply(state=state)
+        except BrokenPipeError:
+            return
+
+
 def main():
-    if receive() != {"action": "start"}:
+    start = receive()
+    if not isinstance(start, dict) or start.get("action") != "start":
         return
+    silence_seconds = start.get("silenceSeconds")
+    if silence_seconds is not None and (
+        type(silence_seconds) not in (int, float) or not 1 <= silence_seconds <= 30
+    ):
+        raise ValueError("Silence must be between 1 and 30 seconds.")
+    detector = SilenceDetector(silence_seconds) if silence_seconds is not None else None
+    events = SimpleQueue()
+    publisher = Thread(target=publish_recording_events, args=(events,))
     audio = np.empty(MAX_SAMPLES, dtype=np.float32)
     samples = 0
 
     def capture(indata, frames, time_info, status):
         nonlocal samples
+        if detector is not None and detector.finished:
+            return
         count = min(frames, MAX_SAMPLES - samples)
         audio[samples:samples + count] = indata[:count, 0]
         samples += count
+        if detector is not None:
+            state = detector.update(indata[:count, 0])
+            if state:
+                events.put(state)
 
     # Closing the browser port closes stdin, which also stops the microphone.
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=capture):
-        reply(state="recording")
-        command = receive()
+    try:
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                            blocksize=SilenceDetector.BLOCK_SAMPLES, callback=capture):
+            reply(state="recording")
+            publisher.start()
+            command = receive()
+    finally:
+        if publisher.ident is not None:
+            events.put(None)
+            publisher.join()
     if command != {"action": "finish"}:
         return
+    reply(state="processing")
     if samples == 0:
         reply(state="transcribed", text="")
         return
@@ -52,7 +136,6 @@ def main():
     model = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
     segments, _ = model.transcribe(audio[:samples], language="es", vad_filter=True)
     reply(state="transcribed", text=" ".join(segment.text.strip() for segment in segments).strip())
-
 
 if __name__ == "__main__":
     try:

@@ -4,8 +4,11 @@ chrome.runtime.onConnect.addListener((client) => {
   const native = chrome.runtime.connectNative("com.arborloop.whisper");
   let connected = true;
   client.onMessage.addListener((message) => {
-    if (connected && (message.action === "start" || message.action === "finish")) {
-      native.postMessage({ action: message.action });
+    if (!connected) return;
+    if (message.action === "start") {
+      native.postMessage({ action: "start", silenceSeconds: message.silenceSeconds ?? null });
+    } else if (message.action === "finish") {
+      native.postMessage({ action: "finish" });
     }
   });
   let completed = false;

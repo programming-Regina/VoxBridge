@@ -29,15 +29,22 @@ win.HTMLElement.prototype.getClientRects = function () { return [{ width: 60, he
 let sent = 0;
 let recordingStarts = 0;
 let readStarts = 0;
+let generating = false;
+let playback = false;
+let microphone = false;
+let lastSilence;
 function addPlayback(read) {
   read.addEventListener('click', () => {
+    assert.equal(microphone, false, 'Microphone must be closed when Read Aloud starts');
+    assert.equal(generating, false, 'Read Aloud must wait for generation to finish');
     readStarts += 1;
+    playback = true;
     const audio = doc.createElement('audio');
     let playing = true;
     Object.defineProperty(audio, 'paused', { get: () => !playing });
     Object.defineProperty(audio, 'ended', { get: () => false });
     doc.body.append(audio);
-    setTimeout(() => { playing = false; }, 1000);
+    setTimeout(() => { playing = false; playback = false; }, 1000);
   });
 }
 addPlayback(doc.querySelector('[aria-label="Read aloud"]'));
@@ -51,15 +58,30 @@ win.chrome = {
       return {
         onMessage: { addListener(callback) { onMessage = callback; } },
         onDisconnect: { addListener() {} },
-        postMessage({ action }) {
-          if (action === 'start') recordingStarts += 1;
-          setTimeout(() => {
-            if (!disconnected) {
-              onMessage(action === 'start' ? { state: 'recording' } : { state: 'transcribed', text: 'Hola' });
+        postMessage({ action, silenceSeconds }) {
+          const emit = (message, delay = 0) => setTimeout(() => {
+            if (!disconnected) onMessage(message);
+          }, delay);
+          if (action === 'start') {
+            assert.equal(generating, false, 'Microphone should never start during generation');
+            assert.equal(playback, false, 'Microphone should never start during playback');
+            assert.equal(microphone, false, 'Only one microphone stream can be active');
+            microphone = true;
+            lastSilence = silenceSeconds;
+            recordingStarts += 1;
+            emit({ state: 'recording' });
+            if (silenceSeconds !== null) {
+              emit({ state: 'calibrated' }, 20);
+              emit({ state: 'speech' }, 40);
+              emit({ state: 'silence' }, 125);
             }
-          }, 0);
+          } else {
+            microphone = false;
+            emit({ state: 'processing' });
+            emit({ state: 'transcribed', text: 'Hola' }, 10);
+          }
         },
-        disconnect() { disconnected = true; }
+        disconnect() { disconnected = true; microphone = false; }
       };
     }
   }
@@ -71,7 +93,12 @@ doc.execCommand = (command, _showUI, text) => {
 };
 doc.querySelector('[data-testid="send-button"]').addEventListener('click', () => {
   assert.equal(doc.querySelector('#prompt-textarea').textContent, 'Hola');
+  assert.equal(microphone, false, 'Microphone must be closed before sending text');
   sent += 1;
+  generating = true;
+  const stopGenerating = doc.createElement('button');
+  stopGenerating.dataset.testid = 'stop-button';
+  doc.body.append(stopGenerating);
   doc.querySelector('#prompt-textarea').textContent = '';
   const user = doc.createElement('article');
   user.innerHTML = '<p>Hola</p><button aria-label="Copy message"></button>';
@@ -81,34 +108,62 @@ doc.querySelector('[data-testid="send-button"]').addEventListener('click', () =>
     assistant.innerHTML = '<h2>ChatGPT said:</h2><p>Hola.</p><button aria-label="Read aloud"></button>';
     doc.querySelector('#thread').append(assistant);
     addPlayback(assistant.querySelector('[aria-label="Read aloud"]'));
+    generating = false;
+    stopGenerating.remove();
   }, 100);
 });
 
 win.eval(code);
 const panel = doc.querySelector('#coveloop-root')?.shadowRoot;
 assert.ok(panel, 'CoveLoop should inject its controls');
-assert.match(panel.querySelector('#status').textContent, /Idle/);
-assert.equal(sent, 0, 'Must never send until explicitly started');
-assert.equal(recordingStarts, 0, 'Must never record until explicitly started');
-
-panel.querySelector('#diagnose').click();
-assert.match(panel.querySelector('#logs').textContent, /"assistantMessages":1/);
-panel.querySelector('#once').click();
-setTimeout(() => {
-  assert.equal(recordingStarts, 1, 'Should start local recording once');
-  panel.querySelector('#finish').click();
-}, 800);
-
-setTimeout(() => {
-  try {
-    assert.equal(sent, 1, 'Should submit exactly one user message');
-    assert.equal(readStarts, 1, 'Should start Read Aloud');
-    assert.match(panel.querySelector('#status').textContent, /Finished/, 'Must finish once');
-    console.log('PASS: opt-in, one local transcription, one send, one reply, playback detection, and completion');
-    win.close();
-  } catch (error) {
-    console.error('FAIL:', error.stack);
-    win.close();
-    process.exitCode = 1;
+const ui = (id) => panel.querySelector('#' + id);
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(predicate, description) {
+  const deadline = Date.now() + 10000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, description);
+    await wait(25);
   }
-}, 8100);
+}
+
+async function test() {
+  assert.match(ui('status').textContent, /Idle/);
+  assert.equal(sent, 0);
+  assert.equal(recordingStarts, 0);
+  ui('diagnose').click();
+  assert.match(ui('logs').textContent, /"assistantMessages":1/);
+
+  ui('once').click();
+  await until(() => !ui('finish').disabled, 'Manual recording should start');
+  assert.equal(lastSilence, null);
+  ui('finish').click();
+  await until(() => /Finished/.test(ui('status').textContent), 'Manual turn should finish');
+  assert.equal(sent, 1);
+  assert.equal(readStarts, 1);
+
+  ui('ending').value = 'auto';
+  ui('ending').dispatchEvent(new win.Event('change'));
+  assert.equal(ui('silence').disabled, false);
+  assert.equal(ui('silence').valueAsNumber, 5);
+  ui('silence').value = '3';
+  ui('start').click();
+  await until(() => sent === 2, 'Automatic silence should submit a message without a click');
+  assert.equal(lastSilence, 3);
+  assert.match(ui('logs').textContent, /Calibrating ambient noise/);
+  assert.equal(ui('mic').dataset.state, 'off');
+  assert.equal(recordingStarts, 2);
+  await until(() => playback, 'Read Aloud should start');
+  assert.equal(ui('mic').dataset.state, 'off');
+  assert.equal(recordingStarts, 2);
+  await until(() => recordingStarts === 3, 'Continuous mode should resume after playback');
+  ui('stop').click();
+  await wait(200);
+  assert.equal(sent, 2, 'Stop must discard the third recording');
+  assert.equal(ui('mic').dataset.state, 'off');
+  console.log('PASS: manual and automatic turns, recognition, cancellation, and microphone sequencing');
+}
+
+test().catch((error) => {
+  console.error('FAIL:', error.stack);
+  process.exitCode = 1;
+}).finally(() => win.close());

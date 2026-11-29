@@ -20,7 +20,8 @@ Extensión experimental de ArborLoop para conversar por voz dentro de un chat de
 
 1. Con una respuesta existente en pantalla, pulsá **Read last reply** y comprobá si ChatGPT la lee. Si el sitio ofrece **Leer en voz alta** en su menú, también podés activarlo desde ahí.
 2. Con el cuadro de mensaje vacío, pulsá **One turn**. Cuando el panel indique que está escuchando, decí una frase en español y pulsá **Finish speaking**. Se envía el texto al chat y CoveLoop intenta leer la respuesta.
-3. Probá **Stop** durante una grabación para comprobar que el turno se cancela sin enviar texto. Si el turno individual funciona y se detecta el fin de la lectura, **Start continuous** abre el micrófono para el turno siguiente. Pulsá **Finish speaking** al terminar cada intervención.
+3. Para terminar al detectar silencio, elegí **Automatic** en **Turn ending**. El intervalo empieza en 5 segundos y admite valores enteros de 1 a 30. Al comenzar cada grabación, quedate en silencio hasta que el panel indique que podés hablar. El intervalo empieza después de detectar voz. **Finish speaking** sigue disponible.
+4. En **Start continuous**, el indicador **Microphone off** permanece visible durante la transcripción, la generación y la lectura. CoveLoop vuelve a abrir el micrófono cuando confirma que terminó la reproducción. **Stop** cancela una grabación activa.
 
 ## Datos y límites
 
@@ -31,6 +32,12 @@ El panel detiene el ciclo cuando no puede confirmar la lectura. La disponibilida
 ## Comprobaciones
 
 `npm run check` revisa la sintaxis del script de la página. `npm test` simula un turno local con `jsdom` y una conexión nativa simulada, sin contactar a ChatGPT.
+
+Las pruebas del detector y el protocolo local se ejecutan con:
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_silence.py
+~~~
 
 ## Origen y licencia
 
